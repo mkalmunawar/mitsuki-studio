@@ -1,0 +1,11 @@
+node_modules/
+.output/
+.wxt/
+dist/
+public/ffmpeg/
+tts-server/.venv/
+tts-server/models/
+__pycache__/
+*.pyc
+*.zip
+.DS_Store
