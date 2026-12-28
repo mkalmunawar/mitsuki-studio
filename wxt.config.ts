@@ -22,6 +22,7 @@ export default defineConfig({
       'tabs',
       'storage',
       'sidePanel',
+      'downloads',
     ],
     host_permissions: ['<all_urls>'],
     cross_origin_embedder_policy: {

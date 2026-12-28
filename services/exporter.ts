@@ -2,7 +2,10 @@ import JSZip from 'jszip';
 import { assembleMediaBlob, db } from './db';
 import { formatDateSlug, padStepNumber, slugify } from './format';
 import {
+  downloadBlobToSubpath,
   ensureStoragePermission,
+  isDirectoryPickerSupported,
+  sanitizeDownloadSubpath,
   type FileSystemDirectoryHandleLike,
 } from './local-storage';
 import { generateTutorialMarkdown } from './markdown';
@@ -153,54 +156,57 @@ export async function exportProjectAsZip(
 export async function exportProjectToLocalFolder(
   project: ProjectRecord,
   steps: StepRecord[],
-  options?: { useDefaultIfAvailable?: boolean },
+  options?: { useDefaultIfAvailable?: boolean; fallbackSubfolder?: string },
 ): Promise<string> {
-  let baseDir: FileSystemDirectoryHandleLike | null = null;
-
-  if (options?.useDefaultIfAvailable) {
-    baseDir = await ensureStoragePermission('final', true);
-  }
-
-  if (!baseDir) {
-    const picker = (
-      window as unknown as {
-        showDirectoryPicker?: (opts?: {
-          mode?: string;
-        }) => Promise<FileSystemDirectoryHandleLike>;
-      }
-    ).showDirectoryPicker;
-
-    if (!picker) {
-      throw new Error(
-        'Browser ini tidak mendukung File System Access API. Gunakan tombol Unduh (.zip).',
-      );
-    }
-
-    baseDir = await picker({ mode: 'readwrite' });
-  }
-
   const folderName = getProjectFolderName(project);
-  const projectDir = await baseDir.getDirectoryHandle(folderName, {
-    create: true,
-  });
-
   const files = await collectExportFiles(project, steps);
-  for (const file of files) {
-    const segments = file.path.split('/');
-    const fileName = segments.pop()!;
-    let currentDir = projectDir;
-    for (const dirName of segments) {
-      currentDir = await currentDir.getDirectoryHandle(dirName, {
-        create: true,
-      });
+
+  let baseDir: FileSystemDirectoryHandleLike | null = null;
+  if (isDirectoryPickerSupported()) {
+    if (options?.useDefaultIfAvailable) {
+      baseDir = await ensureStoragePermission('final', true);
     }
-    const handle = await currentDir.getFileHandle(fileName, { create: true });
-    const writable = await handle.createWritable();
-    await writable.write(file.content);
-    await writable.close();
+    if (!baseDir) {
+      const picker = (
+        window as unknown as {
+          showDirectoryPicker?: (opts?: {
+            mode?: string;
+          }) => Promise<FileSystemDirectoryHandleLike>;
+        }
+      ).showDirectoryPicker!;
+      baseDir = await picker({ mode: 'readwrite' });
+    }
+
+    const projectDir = await baseDir.getDirectoryHandle(folderName, {
+      create: true,
+    });
+    for (const file of files) {
+      const segments = file.path.split('/');
+      const fileName = segments.pop()!;
+      let currentDir = projectDir;
+      for (const dirName of segments) {
+        currentDir = await currentDir.getDirectoryHandle(dirName, {
+          create: true,
+        });
+      }
+      const handle = await currentDir.getFileHandle(fileName, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(file.content);
+      await writable.close();
+    }
+    return `${baseDir.name}/${folderName}`;
   }
 
-  return `${baseDir.name}/${folderName}`;
+  // Fallback for browsers without showDirectoryPicker (e.g. Brave):
+  // save directly into subfolder inside Chrome Downloads via chrome.downloads API.
+  const base = sanitizeDownloadSubpath(
+    options?.fallbackSubfolder || 'Mitsuki',
+    'Mitsuki',
+  );
+  for (const file of files) {
+    await downloadBlobToSubpath(file.content, `${base}/${folderName}/${file.path}`);
+  }
+  return `Downloads/${base}/${folderName}`;
 }
 
 export function downloadMarkdownOnly(

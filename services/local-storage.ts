@@ -207,12 +207,69 @@ export async function clearStorageDirectory(
   });
 }
 
+export function sanitizeDownloadSubpath(input: string, fallback: string): string {
+  const cleaned = input
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\.\.+/g, '')
+    .replace(/[<>:"|?*]/g, '_');
+  return cleaned || fallback;
+}
+
+export async function downloadBlobToSubpath(
+  content: Blob | string,
+  filename: string,
+): Promise<void> {
+  const blob =
+    typeof content === 'string'
+      ? new Blob([content], { type: 'text/plain;charset=utf-8' })
+      : content;
+  const url = URL.createObjectURL(blob);
+  try {
+    if (chrome.downloads?.download) {
+      await new Promise<void>((resolve, reject) => {
+        chrome.downloads.download(
+          {
+            url,
+            filename,
+            conflictAction: 'overwrite',
+            saveAs: false,
+          },
+          (downloadId) => {
+            if (chrome.runtime.lastError || downloadId === undefined) {
+              reject(
+                new Error(
+                  chrome.runtime.lastError?.message ||
+                    'Gagal menyimpan file via chrome.downloads.',
+                ),
+              );
+            } else {
+              resolve();
+            }
+          },
+        );
+      });
+    } else {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename.split('/').pop() || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+}
+
 export async function saveRawAssetsToDefaultFolder(params: {
   project: ProjectRecord;
   steps: StepRecord[];
   rawVideoBlob: Blob;
   micBlob?: Blob | null;
   metadataJson: string;
+  fallbackSubfolder?: string;
   requestPermission?: boolean;
 }): Promise<{ saved: boolean; pathLabel?: string; needsPermission?: boolean }> {
   const {
@@ -221,68 +278,132 @@ export async function saveRawAssetsToDefaultFolder(params: {
     rawVideoBlob,
     micBlob,
     metadataJson,
+    fallbackSubfolder,
     requestPermission = false,
   } = params;
-  const existing = await getStorageHandle('raw');
-  if (!existing) return { saved: false };
-
-  const dir = await ensureStoragePermission('raw', requestPermission);
-  if (!dir) return { saved: false, needsPermission: true };
-
   const folderName = getProjectSubfolderName(project);
-  const projectDir = await dir.getDirectoryHandle(folderName, { create: true });
+  const mdContent =
+    project.markdownOverride ?? generateTutorialMarkdown(project, steps);
 
-  await writeRelativeFile(projectDir, 'raw/video_raw.webm', rawVideoBlob);
-  if (micBlob && micBlob.size > 0) {
-    await writeRelativeFile(projectDir, 'raw/mic_raw.webm', micBlob);
-  }
+  // 1. Prefer File System Access API directory handle when supported & configured
+  if (isDirectoryPickerSupported()) {
+    const existing = await getStorageHandle('raw');
+    if (existing) {
+      const dir = await ensureStoragePermission('raw', requestPermission);
+      if (!dir) return { saved: false, needsPermission: true };
 
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    const num = padStepNumber(i + 1);
-    const shot = step.blurredScreenshotBlob ?? step.screenshotBlob;
-    if (shot) {
-      await writeRelativeFile(projectDir, `raw/screenshots/step_${num}.png`, shot);
+      const projectDir = await dir.getDirectoryHandle(folderName, {
+        create: true,
+      });
+
+      await writeRelativeFile(projectDir, 'raw/video_raw.webm', rawVideoBlob);
+      if (micBlob && micBlob.size > 0) {
+        await writeRelativeFile(projectDir, 'raw/mic_raw.webm', micBlob);
+      }
+
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        const num = padStepNumber(i + 1);
+        const shot = step.blurredScreenshotBlob ?? step.screenshotBlob;
+        if (shot) {
+          await writeRelativeFile(
+            projectDir,
+            `raw/screenshots/step_${num}.png`,
+            shot,
+          );
+        }
+      }
+
+      await writeRelativeFile(projectDir, 'script/naskah_tutorial.md', mdContent);
+      await writeRelativeFile(
+        projectDir,
+        'script/steps_metadata.json',
+        metadataJson,
+      );
+
+      return { saved: true, pathLabel: `${dir.name}/${folderName}/raw/` };
     }
   }
 
-  const mdContent =
-    project.markdownOverride ?? generateTutorialMarkdown(project, steps);
-  await writeRelativeFile(projectDir, 'script/naskah_tutorial.md', mdContent);
-  await writeRelativeFile(projectDir, 'script/steps_metadata.json', metadataJson);
+  // 2. Universal fallback via chrome.downloads subfolder (works in Brave, Chrome, Edge, etc.)
+  if (fallbackSubfolder?.trim()) {
+    const base = sanitizeDownloadSubpath(fallbackSubfolder, 'Mitsuki/raw');
+    const prefix = `${base}/${folderName}`;
+    await downloadBlobToSubpath(rawVideoBlob, `${prefix}/raw/video_raw.webm`);
+    if (micBlob && micBlob.size > 0) {
+      await downloadBlobToSubpath(micBlob, `${prefix}/raw/mic_raw.webm`);
+    }
+    await downloadBlobToSubpath(mdContent, `${prefix}/script/naskah_tutorial.md`);
+    await downloadBlobToSubpath(
+      metadataJson,
+      `${prefix}/script/steps_metadata.json`,
+    );
+    return { saved: true, pathLabel: `Downloads/${prefix}/` };
+  }
 
-  return { saved: true, pathLabel: `${dir.name}/${folderName}/raw/` };
+  return { saved: false };
 }
 
 export async function saveFinalAssetsToDefaultFolder(params: {
   project: ProjectRecord;
   finalVideoBlob: Blob;
   voiceoverFullBlob?: Blob;
+  fallbackSubfolder?: string;
   requestPermission?: boolean;
 }): Promise<{ saved: boolean; pathLabel?: string; needsPermission?: boolean }> {
   const {
     project,
     finalVideoBlob,
     voiceoverFullBlob,
+    fallbackSubfolder,
     requestPermission = false,
   } = params;
-  const existing = await getStorageHandle('final');
-  if (!existing) return { saved: false };
-
-  const dir = await ensureStoragePermission('final', requestPermission);
-  if (!dir) return { saved: false, needsPermission: true };
-
   const folderName = getProjectSubfolderName(project);
-  const projectDir = await dir.getDirectoryHandle(folderName, { create: true });
 
-  await writeRelativeFile(projectDir, 'final/tutorial_final.mp4', finalVideoBlob);
-  if (voiceoverFullBlob && voiceoverFullBlob.size > 0) {
-    await writeRelativeFile(
-      projectDir,
-      'audio/voiceover_full.wav',
-      voiceoverFullBlob,
-    );
+  // 1. Prefer File System Access API directory handle when supported & configured
+  if (isDirectoryPickerSupported()) {
+    const existing = await getStorageHandle('final');
+    if (existing) {
+      const dir = await ensureStoragePermission('final', requestPermission);
+      if (!dir) return { saved: false, needsPermission: true };
+
+      const projectDir = await dir.getDirectoryHandle(folderName, {
+        create: true,
+      });
+
+      await writeRelativeFile(
+        projectDir,
+        'final/tutorial_final.mp4',
+        finalVideoBlob,
+      );
+      if (voiceoverFullBlob && voiceoverFullBlob.size > 0) {
+        await writeRelativeFile(
+          projectDir,
+          'audio/voiceover_full.wav',
+          voiceoverFullBlob,
+        );
+      }
+
+      return { saved: true, pathLabel: `${dir.name}/${folderName}/final/` };
+    }
   }
 
-  return { saved: true, pathLabel: `${dir.name}/${folderName}/final/` };
+  // 2. Universal fallback via chrome.downloads subfolder
+  if (fallbackSubfolder?.trim()) {
+    const base = sanitizeDownloadSubpath(fallbackSubfolder, 'Mitsuki/final');
+    const prefix = `${base}/${folderName}`;
+    await downloadBlobToSubpath(
+      finalVideoBlob,
+      `${prefix}/final/tutorial_final.mp4`,
+    );
+    if (voiceoverFullBlob && voiceoverFullBlob.size > 0) {
+      await downloadBlobToSubpath(
+        voiceoverFullBlob,
+        `${prefix}/audio/voiceover_full.wav`,
+      );
+    }
+    return { saved: true, pathLabel: `Downloads/${prefix}/` };
+  }
+
+  return { saved: false };
 }

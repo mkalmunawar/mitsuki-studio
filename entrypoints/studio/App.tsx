@@ -37,6 +37,7 @@ import {
   exportProjectToLocalFolder,
 } from '../../services/exporter';
 import {
+  importProjectFromFileList,
   importProjectFromLocalFolder,
   importProjectFromZip,
   importStandaloneVideoAndMarkdown,
@@ -45,6 +46,7 @@ import {
   clearStorageDirectory,
   ensureStoragePermission,
   getStorageSlotInfo,
+  isDirectoryPickerSupported,
   pickStorageDirectory,
   saveFinalAssetsToDefaultFolder,
   saveRawAssetsToDefaultFolder,
@@ -130,6 +132,8 @@ export const StudioApp: React.FC = () => {
   const [ttsProviderInput, setTtsProviderInput] = useState<TtsProvider>('local-f5');
   const [localTtsUrlInput, setLocalTtsUrlInput] = useState('http://127.0.0.1:8765');
   const [autoSaveLocalInput, setAutoSaveLocalInput] = useState(true);
+  const [rawFolderSubpathInput, setRawFolderSubpathInput] = useState('Mitsuki/raw');
+  const [finalFolderSubpathInput, setFinalFolderSubpathInput] = useState('Mitsuki/final');
   const [rawSlotInfo, setRawSlotInfo] = useState<StorageSlotInfo>({
     slot: 'raw',
     name: '',
@@ -144,6 +148,7 @@ export const StudioApp: React.FC = () => {
   const [importVideoFile, setImportVideoFile] = useState<File | null>(null);
   const [importMdFile, setImportMdFile] = useState<File | null>(null);
   const [importTitleInput, setImportTitleInput] = useState('');
+  const dirPickerSupported = isDirectoryPickerSupported();
   const [testingApi, setTestingApi] = useState(false);
   const [apiTestResult, setApiTestResult] = useState<{
     ok: boolean;
@@ -182,6 +187,8 @@ export const StudioApp: React.FC = () => {
       setTtsProviderInput(settings.ttsProvider ?? 'local-f5');
       setLocalTtsUrlInput(settings.localTtsUrl || 'http://127.0.0.1:8765');
       setAutoSaveLocalInput(settings.autoSaveToLocalFolder !== false);
+      setRawFolderSubpathInput(settings.localRawFolderName || 'Mitsuki/raw');
+      setFinalFolderSubpathInput(settings.localFinalFolderName || 'Mitsuki/final');
     }
   }, [settings]);
 
@@ -288,6 +295,12 @@ export const StudioApp: React.FC = () => {
       ttsProvider: ttsProviderInput,
       localTtsUrl: localTtsUrlInput.trim() || 'http://127.0.0.1:8765',
       autoSaveToLocalFolder: autoSaveLocalInput,
+      ...(!dirPickerSupported
+        ? {
+            localRawFolderName: rawFolderSubpathInput.trim(),
+            localFinalFolderName: finalFolderSubpathInput.trim(),
+          }
+        : {}),
     });
     showToast('Pengaturan disimpan lokal.');
     setShowSettingsModal(false);
@@ -352,6 +365,7 @@ export const StudioApp: React.FC = () => {
         rawVideoBlob,
         micBlob: micAudioBlob,
         metadataJson: buildStepsMetadataJson(activeProject, steps),
+        fallbackSubfolder: settings?.localRawFolderName || 'Mitsuki/raw',
         requestPermission: true,
       });
       if (res.saved) {
@@ -381,6 +395,24 @@ export const StudioApp: React.FC = () => {
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Gagal mengimpor paket ZIP.',
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleImportFolderFileList = async (files: FileList) => {
+    setImporting(true);
+    try {
+      const imported = await importProjectFromFileList(files);
+      await refreshProjects();
+      await selectProject(imported.id);
+      setPreviewMode('live');
+      setShowImportModal(false);
+      showToast(`Folder "${imported.title}" berhasil diimpor dan siap diedit.`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Gagal mengimpor folder proyek.',
       );
     } finally {
       setImporting(false);
@@ -655,6 +687,7 @@ export const StudioApp: React.FC = () => {
             project: activeProject,
             finalVideoBlob,
             voiceoverFullBlob,
+            fallbackSubfolder: settings?.localFinalFolderName || 'Mitsuki/final',
             requestPermission: true,
           });
           if (finalSave.saved && finalSave.pathLabel) {
@@ -668,6 +701,7 @@ export const StudioApp: React.FC = () => {
               rawVideoBlob,
               micBlob: micAudioBlob,
               metadataJson: buildStepsMetadataJson(activeProject, steps),
+              fallbackSubfolder: settings?.localRawFolderName || 'Mitsuki/raw',
               requestPermission: false,
             }).catch(() => {});
           }
@@ -710,6 +744,7 @@ export const StudioApp: React.FC = () => {
     try {
       const folderName = await exportProjectToLocalFolder(activeProject, steps, {
         useDefaultIfAvailable: true,
+        fallbackSubfolder: settings?.localFinalFolderName || 'Mitsuki',
       });
       showToast(`Tersimpan ke folder lokal: ${folderName}/`);
     } catch (err) {
@@ -1922,110 +1957,148 @@ export const StudioApp: React.FC = () => {
                     <HardDrive className="h-3.5 w-3.5 text-indigo-600" />
                     Lokasi Default Penyimpanan Video
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handlePickStorageSlot('both')}
-                    className="rounded-md border border-indigo-300 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
-                  >
-                    Pilih 1 Folder (Raw &amp; Final)
-                  </button>
-                </div>
-
-                {/* Raw Video Folder */}
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-slate-800">
-                      Folder Video Raw
-                    </p>
-                    <p className="truncate font-mono text-[10px] text-slate-500">
-                      {rawSlotInfo.permission === 'unset'
-                        ? 'Default browser (IndexedDB)'
-                        : `${rawSlotInfo.name}/ (${
-                            rawSlotInfo.permission === 'granted'
-                              ? 'Aktif'
-                              : rawSlotInfo.permission === 'prompt'
-                                ? 'Perlu izin ulang'
-                                : rawSlotInfo.permission
-                          })`}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {rawSlotInfo.permission === 'prompt' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleGrantStoragePermission('raw')}
-                        className="rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-600"
-                      >
-                        Aktifkan Izin
-                      </button>
-                    )}
+                  {dirPickerSupported && (
                     <button
                       type="button"
-                      onClick={() => void handlePickStorageSlot('raw')}
-                      className="rounded-md border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                      onClick={() => void handlePickStorageSlot('both')}
+                      className="rounded-md border border-indigo-300 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
                     >
-                      Pilih
+                      Pilih 1 Folder (Raw &amp; Final)
                     </button>
-                    {rawSlotInfo.permission !== 'unset' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleClearStorageSlot('raw')}
-                        className="rounded-md px-1.5 py-1 text-[10px] text-rose-600 hover:bg-rose-50"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
 
-                {/* Final Video Folder */}
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-slate-800">
-                      Folder Video Final (.mp4)
+                {dirPickerSupported ? (
+                  <>
+                    {/* Raw Video Folder */}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-slate-800">
+                          Folder Video Raw
+                        </p>
+                        <p className="truncate font-mono text-[10px] text-slate-500">
+                          {rawSlotInfo.permission === 'unset'
+                            ? 'Default browser (IndexedDB)'
+                            : `${rawSlotInfo.name}/ (${
+                                rawSlotInfo.permission === 'granted'
+                                  ? 'Aktif'
+                                  : rawSlotInfo.permission === 'prompt'
+                                    ? 'Perlu izin ulang'
+                                    : rawSlotInfo.permission
+                              })`}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {rawSlotInfo.permission === 'prompt' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleGrantStoragePermission('raw')}
+                            className="rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-600"
+                          >
+                            Aktifkan Izin
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handlePickStorageSlot('raw')}
+                          className="rounded-md border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Pilih
+                        </button>
+                        {rawSlotInfo.permission !== 'unset' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearStorageSlot('raw')}
+                            className="rounded-md px-1.5 py-1 text-[10px] text-rose-600 hover:bg-rose-50"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Final Video Folder */}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-slate-800">
+                          Folder Video Final (.mp4)
+                        </p>
+                        <p className="truncate font-mono text-[10px] text-slate-500">
+                          {finalSlotInfo.permission === 'unset'
+                            ? 'Default browser (IndexedDB)'
+                            : `${finalSlotInfo.name}/ (${
+                                finalSlotInfo.permission === 'granted'
+                                  ? 'Aktif'
+                                  : finalSlotInfo.permission === 'prompt'
+                                    ? 'Perlu izin ulang'
+                                    : finalSlotInfo.permission
+                              })`}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {finalSlotInfo.permission === 'prompt' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleGrantStoragePermission('final')
+                            }
+                            className="rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-600"
+                          >
+                            Aktifkan Izin
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handlePickStorageSlot('final')}
+                          className="rounded-md border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Pilih
+                        </button>
+                        {finalSlotInfo.permission !== 'unset' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearStorageSlot('final')}
+                            className="rounded-md px-1.5 py-1 text-[10px] text-rose-600 hover:bg-rose-50"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-[10px] leading-relaxed text-slate-600">
+                      Browser ini memakai <strong>Chrome Downloads API</strong>. Tentukan subfolder tujuan di dalam folder <code>Downloads</code> browser Anda:
                     </p>
-                    <p className="truncate font-mono text-[10px] text-slate-500">
-                      {finalSlotInfo.permission === 'unset'
-                        ? 'Default browser (IndexedDB)'
-                        : `${finalSlotInfo.name}/ (${
-                            finalSlotInfo.permission === 'granted'
-                              ? 'Aktif'
-                              : finalSlotInfo.permission === 'prompt'
-                                ? 'Perlu izin ulang'
-                                : finalSlotInfo.permission
-                          })`}
-                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                          Subfolder Video Raw
+                        </label>
+                        <input
+                          type="text"
+                          value={rawFolderSubpathInput}
+                          onChange={(e) => setRawFolderSubpathInput(e.target.value)}
+                          placeholder="Mitsuki/raw"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                          Subfolder Video Final
+                        </label>
+                        <input
+                          type="text"
+                          value={finalFolderSubpathInput}
+                          onChange={(e) => setFinalFolderSubpathInput(e.target.value)}
+                          placeholder="Mitsuki/final"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {finalSlotInfo.permission === 'prompt' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleGrantStoragePermission('final')
-                        }
-                        className="rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-600"
-                      >
-                        Aktifkan Izin
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handlePickStorageSlot('final')}
-                      className="rounded-md border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Pilih
-                    </button>
-                    {finalSlotInfo.permission !== 'unset' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleClearStorageSlot('final')}
-                        className="rounded-md px-1.5 py-1 text-[10px] text-rose-600 hover:bg-rose-50"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </div>
-                </div>
+                )}
 
                 <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-700">
                   <input
@@ -2124,22 +2197,52 @@ export const StudioApp: React.FC = () => {
                   />
                 </label>
 
-                <button
-                  type="button"
-                  disabled={importing}
-                  onClick={() => void handleImportLocalFolder()}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center transition hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-50"
-                >
-                  <FolderOpen className="h-5 w-5 text-slate-700" />
-                  <div>
-                    <p className="font-semibold text-slate-900">
-                      Import Folder Proyek
-                    </p>
-                    <p className="mt-0.5 text-[10px] text-slate-500">
-                      Buka folder hasil export Mitsuki dari komputer
-                    </p>
-                  </div>
-                </button>
+                {dirPickerSupported ? (
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void handleImportLocalFolder()}
+                    className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center transition hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-5 w-5 text-slate-700" />
+                    <div>
+                      <p className="font-semibold text-slate-900">
+                        Import Folder Proyek
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        Buka folder hasil export Mitsuki dari komputer
+                      </p>
+                    </div>
+                  </button>
+                ) : (
+                  <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center transition hover:border-indigo-300 hover:bg-indigo-50/40">
+                    <FolderOpen className="h-5 w-5 text-slate-700" />
+                    <div>
+                      <p className="font-semibold text-slate-900">
+                        Import Folder Proyek
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        Buka folder hasil export Mitsuki dari komputer
+                      </p>
+                    </div>
+                    <input
+                      type="file"
+                      multiple
+                      disabled={importing}
+                      {...({ webkitdirectory: '', directory: '' } as Record<
+                        string,
+                        string
+                      >)}
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void handleImportFolderFileList(e.target.files);
+                        }
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                )}
               </div>
 
               {/* Mode 3: Standalone Video + Optional Markdown */}

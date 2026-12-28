@@ -401,6 +401,72 @@ async function findFirstFileBySuffixInDir(
 }
 
 /**
+ * Import a full editable Mitsuki project from a FileList selected via
+ * `<input type="file" webkitdirectory multiple />` (works in all browsers).
+ */
+export async function importProjectFromFileList(
+  fileList: FileList | File[],
+): Promise<ProjectRecord> {
+  const arr = Array.from(fileList);
+  if (arr.length === 0) {
+    throw new Error('Folder yang dipilih kosong.');
+  }
+
+  const byRelPath = new Map<string, File>();
+  const allPaths: string[] = [];
+  for (const f of arr) {
+    const rawRel =
+      (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    const norm = rawRel.replace(/\\/g, '/').replace(/^\/+/, '');
+    byRelPath.set(norm, f);
+    allPaths.push(norm);
+  }
+
+  // Strip common top-level folder prefix (e.g. "2026-12-28_tutorial/")
+  let prefix = '';
+  const metaPath = allPaths.find((p) =>
+    p.endsWith('script/steps_metadata.json'),
+  );
+  if (metaPath) {
+    prefix = metaPath.slice(
+      0,
+      metaPath.length - 'script/steps_metadata.json'.length,
+    );
+  } else {
+    const firstSlash = allPaths[0].indexOf('/');
+    if (firstSlash > 0) {
+      const candidate = allPaths[0].slice(0, firstSlash + 1);
+      if (allPaths.every((p) => p.startsWith(candidate))) {
+        prefix = candidate;
+      }
+    }
+  }
+
+  const virtualFiles: VirtualFileMap = {
+    async getText(relPath) {
+      const f = byRelPath.get(prefix + relPath) ?? byRelPath.get(relPath);
+      return f ? f.text() : null;
+    },
+    async getBlob(relPath, mimeType) {
+      const f = byRelPath.get(prefix + relPath) ?? byRelPath.get(relPath);
+      if (!f) return null;
+      return mimeType && !f.type ? new Blob([f], { type: mimeType }) : f;
+    },
+    async findFirstBySuffix(suffixes) {
+      const found = allPaths.find((p) =>
+        suffixes.some((s) => p.toLowerCase().endsWith(s)),
+      );
+      if (!found) return null;
+      const f = byRelPath.get(found);
+      return f ? { path: found, blob: f } : null;
+    },
+  };
+
+  const rootName = prefix.replace(/\/+$/, '').split('/').pop() || 'Proyek Impor';
+  return importFromVirtualFiles(virtualFiles, rootName.replace(/[_-]+/g, ' '));
+}
+
+/**
  * Import a full editable Mitsuki project from a local folder via showDirectoryPicker.
  */
 export async function importProjectFromLocalFolder(): Promise<ProjectRecord> {

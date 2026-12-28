@@ -1,6 +1,6 @@
 {
   "name": "mitsuki",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Mitsuki — Step & Video Tutorial Recorder (Full Browser Extension – Manifest V3)",
   "type": "module",
